@@ -88,6 +88,7 @@ MAIN_MENU_ACCOUNT = "🎓 کلاس من · دهم ۱۰۴"
 MAIN_MENU_SCHOOLS = "🏫 مدیریت مدارس و کلاس‌ها"
 MAIN_MENU_HELP = "❓ راهنما"
 MAIN_MENU_REPORTS = "📊 داشبورد و گزارش‌ها"
+MAIN_MENU_VIDEO = "🎬 ویدیو تدریس"
 
 
 async def main_menu(
@@ -115,6 +116,14 @@ async def main_menu(
         scope_type="platform",
         scope_id=None,
     )
+    can_manage_video = await has_permission(
+        db,
+        user_id=principal.user.id,
+        permission_key="platform:classes:manage",
+        tenant_id=None,
+        scope_type="platform",
+        scope_id=None,
+    )
 
     first_row = [KeyboardButton(text=MAIN_MENU_ACCOUNT)]
     if can_read_schools:
@@ -123,6 +132,8 @@ async def main_menu(
     second_row = []
     if can_read_reports:
         second_row.append(KeyboardButton(text=MAIN_MENU_REPORTS))
+    if can_manage_video:
+        second_row.append(KeyboardButton(text=MAIN_MENU_VIDEO))
     second_row.append(KeyboardButton(text=MAIN_MENU_HELP))
 
     keyboard = [first_row]
