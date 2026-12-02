@@ -415,9 +415,20 @@ async def move_video_session(
     neighbor = rows[neighbor_index]
     current_sequence = int(current["sequence"])
     neighbor_sequence = int(neighbor["sequence"])
+    minimum_sequence = int(
+        (
+            await db.execute(
+                text(
+                    "SELECT COALESCE(MIN(sequence), 0) - 1 "
+                    "FROM public.video_sessions WHERE course_id = :course_id"
+                ),
+                {"course_id": course_id},
+            )
+        ).scalar_one()
+    )
     await db.execute(
-        text("UPDATE public.video_sessions SET sequence = -1 WHERE id = :id"),
-        {"id": session_id},
+        text("UPDATE public.video_sessions SET sequence = :temporary WHERE id = :id"),
+        {"temporary": minimum_sequence, "id": session_id},
     )
     await db.execute(
         text(
