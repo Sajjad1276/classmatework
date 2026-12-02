@@ -188,6 +188,8 @@ async def test_class_join_code_button_displays_the_existing_code_without_rotatin
     monkeypatch.setattr(product_router, "get_product_class", get_class)
     monkeypatch.setattr(product_router, "issue_product_class_join_code", issue_code)
     monkeypatch.setattr(product_router, "store_class_join_code_secret", store_secret)
+    sync_token = AsyncMock()
+    monkeypatch.setattr(product_router, "sync_product_class_join_code_token", sync_token)
     monkeypatch.setattr(product_router, "record_event", record)
 
     callback = _callback("product:class:join-code:37")
@@ -206,6 +208,7 @@ async def test_class_join_code_button_displays_the_existing_code_without_rotatin
     get_class.assert_awaited_once()
     issue_code.assert_not_awaited()
     store_secret.assert_not_awaited()
+    sync_token.assert_awaited_once()
     record.assert_not_awaited()
     db.commit.assert_not_awaited()
     text = callback.message.edit_text.await_args.args[0]
