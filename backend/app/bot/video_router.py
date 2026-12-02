@@ -1194,8 +1194,11 @@ async def session_batch_preview(
     for index, item in enumerate(items, start=1):
         duration = item.get("duration_seconds")
         duration_text = f"{duration} ثانیه" if duration else "نامشخص"
+        title_preview = str(item["title"])
+        if len(title_preview) > 100:
+            title_preview = title_preview[:97] + "..."
         rows_text.append(
-            f"{index}. <b>{escape(str(item['title']))}</b> · {duration_text}"
+            f"{index}. <b>{escape(title_preview)}</b> · {duration_text}"
         )
     course_id = int(data["video_upload_course_id"])
     await state.set_state(VideoUploadWizard.confirm)
@@ -1337,7 +1340,7 @@ async def session_upload_confirm(
             await _cleanup_video_batch_copies(callback.bot, config.storage_chat_id, copied_message_ids)
             await _show(
                 callback.message,
-                "⚠️ ثبت گروهی در دیتابیس شکست خورد. تراکنش برگشت داده شد و برای حذف پیام‌های کپی‌شده تلاش شد. "
+                "⚠️ ثبت گروهی در دیتابیس شکست خورد. تراکنش برگشت داده شد و برای حذف پیام‌های کپی‌شده تلاش شد؛ موارد حذف‌نشده ممکن است در مخزن باقی بمانند. "
                 "فهرست بارگذاری حفظ شده و می‌توانی دوباره تلاش کنی.",
                 _kb([
                     [InlineKeyboardButton(text="🔄 تلاش دوباره", callback_data=f"vadmin:session:upload:confirm:{token}")],
