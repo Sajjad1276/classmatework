@@ -640,7 +640,6 @@ async def _courses_panel(
         courses, has_next = await list_video_courses(product_db, page=page, page_size=PAGE_SIZE)
     rows = []
     for course in courses:
-        state = "🟢 منتشرشده" if course["is_published"] else "📝 پیش‌نویس"
         rows.append([
             InlineKeyboardButton(
                 text=f"{'🟢' if course['is_published'] else '📝'} {course['title'][:36]} · {course['session_count']} جلسه",
