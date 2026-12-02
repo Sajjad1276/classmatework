@@ -129,7 +129,7 @@ async def _home(
 ) -> None:
     config = await get_video_storage_config(db)
     channel_label = (
-        f"🟢 مخزن متصل: {config.channel_title or config.storage_chat_id}"
+        f"🟢 مخزن متصل: {escape(str(config.channel_title or config.storage_chat_id))}"
         if config is not None
         else "🔴 مخزن ویدیو تنظیم نشده"
     )
