@@ -1286,6 +1286,7 @@ async def session_upload_confirm(
         await callback.answer("این بارگذاری در حال پردازش است؛ دوباره کلیک نکن.", show_alert=True)
         return
 
+    await callback.answer("پردازش گروهی شروع شد؛ نتیجه در همین گفت‌وگو نمایش داده می‌شود.")
     copied_message_ids: list[int] = []
     session_ids: list[int] = []
     try:
@@ -1317,9 +1318,15 @@ async def session_upload_confirm(
                 extra={"course_id": data.get("video_upload_course_id"), "batch_size": len(items)},
             )
             await _cleanup_video_batch_copies(callback.bot, config.storage_chat_id, copied_message_ids)
-            await callback.answer(
-                f"کپی گروهی در یکی از {len(items)} ویدیوها شکست خورد. پیام‌های کپی‌شده پاک‌سازی شدند؛ دوباره تلاش کن.",
-                show_alert=True,
+            await _show(
+                callback.message,
+                "⚠️ کپی گروهی در کانال مخزن شکست خورد. پیام‌های کپی‌شده پاک‌سازی شدند؛ "
+                "فهرست بارگذاری حفظ شده و می‌توانی دوباره تلاش کنی.",
+                _kb([
+                    [InlineKeyboardButton(text="🔄 تلاش دوباره", callback_data=f"vadmin:session:upload:confirm:{token}")],
+                    [InlineKeyboardButton(text="❌ لغو", callback_data="vadmin:cancel")],
+                ]),
+                edit=True,
             )
             return
         except Exception:
@@ -1328,9 +1335,15 @@ async def session_upload_confirm(
                 extra={"course_id": data.get("video_upload_course_id"), "batch_size": len(items)},
             )
             await _cleanup_video_batch_copies(callback.bot, config.storage_chat_id, copied_message_ids)
-            await callback.answer(
-                "ثبت گروهی در دیتابیس شکست خورد. تراکنش برگشت داده شد و پاک‌سازی پیام‌های کپی‌شده انجام شد.",
-                show_alert=True,
+            await _show(
+                callback.message,
+                "⚠️ ثبت گروهی در دیتابیس شکست خورد. تراکنش برگشت داده شد و برای حذف پیام‌های کپی‌شده تلاش شد. "
+                "فهرست بارگذاری حفظ شده و می‌توانی دوباره تلاش کنی.",
+                _kb([
+                    [InlineKeyboardButton(text="🔄 تلاش دوباره", callback_data=f"vadmin:session:upload:confirm:{token}")],
+                    [InlineKeyboardButton(text="❌ لغو", callback_data="vadmin:cancel")],
+                ]),
+                edit=True,
             )
             return
     finally:
@@ -1339,7 +1352,6 @@ async def session_upload_confirm(
     course_id = int(data["video_upload_course_id"])
     await redis.delete(batch_key, _video_batch_items_key(token))
     await state.clear()
-    await callback.answer(f"{len(session_ids)} جلسه ثبت شد.")
     await _show(
         callback.message,
         f"✅ <b>بارگذاری گروهی تکمیل شد.</b>\n\n"
