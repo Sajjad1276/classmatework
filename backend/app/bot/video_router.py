@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import secrets
 from html import escape
@@ -8,9 +9,15 @@ from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, ReplyKeyboardRemove
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    ReplyKeyboardRemove,
+)
 from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.application.video_teaching import (
     archive_video_course,
@@ -63,10 +70,86 @@ class CourseEditWizard(StatesGroup):
 
 
 class VideoUploadWizard(StatesGroup):
-    title = State()
-    description = State()
     file = State()
     confirm = State()
+
+
+MAX_VIDEO_BATCH_SIZE = 20
+VIDEO_BATCH_TTL_SECONDS = 2 * 60 * 60
+_VIDEO_BATCH_APPEND = """
+if redis.call('SISMEMBER', KEYS[2], ARGV[1]) == 1 then
+    return -2
+end
+if redis.call('LLEN', KEYS[1]) >= tonumber(ARGV[3]) then
+    return -1
+end
+redis.call('SADD', KEYS[2], ARGV[1])
+local count = redis.call('RPUSH', KEYS[1], ARGV[2])
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[4]))
+redis.call('EXPIRE', KEYS[2], tonumber(ARGV[4]))
+return count
+"""
+
+
+def _video_batch_key(token: str) -> str:
+    return f"classmatework:video-upload-batch:{token}"
+
+
+def _video_batch_items_key(token: str) -> str:
+    return f"{_video_batch_key(token)}:message-ids"
+
+
+def _video_upload_metadata(message: Message) -> dict:
+    """Validate a Telegram video message and derive its lesson title/description."""
+    duration = None
+    fallback_title = ""
+    if message.video is not None:
+        duration = message.video.duration
+    elif (
+        message.document is not None
+        and (message.document.mime_type or "").startswith("video/")
+    ):
+        file_name = (message.document.file_name or "").rsplit("/", 1)[-1]
+        fallback_title = file_name.rsplit(".", 1)[0].strip() or fallback_title
+    else:
+        raise ValueError(
+            "پیام ارسالی ویدیو نیست. فایل را به‌صورت Video یا Document با MIME نوع video/* بفرست."
+        )
+
+    caption = (message.caption or "").strip()
+    if caption:
+        lines = caption.splitlines()
+        title = " ".join(lines[0].split())
+        description = "\n".join(lines[1:]).strip()
+    else:
+        title = " ".join(fallback_title.split())[:180]
+        description = ""
+
+    if caption and (len(title) < 2 or len(title) > 180):
+        raise ValueError("عنوان هر ویدیو باید بین ۲ تا ۱۸۰ نویسه باشد؛ عنوان را در کپشن بنویس.")
+    if not caption and len(title) < 2:
+        title = ""
+    if len(description) > 3000:
+        raise ValueError("توضیحات کپشن حداکثر ۳۰۰۰ نویسه است.")
+
+    return {
+        "source_chat_id": int(message.chat.id),
+        "source_message_id": int(message.message_id),
+        "title": title,
+        "description": description,
+        "duration_seconds": duration,
+    }
+
+
+async def _cleanup_video_batch_copies(bot, storage_chat_id: int, message_ids: list[int]) -> None:
+    for message_id in reversed(message_ids):
+        try:
+            await bot.delete_message(storage_chat_id, message_id)
+        except TelegramAPIError:
+            logger.exception(
+                "Could not roll back a copied teaching video from storage.",
+                extra={"storage_chat_id": storage_chat_id, "storage_message_id": message_id},
+            )
 
 
 def _kb(rows: list[list[InlineKeyboardButton]]) -> InlineKeyboardMarkup:
@@ -699,7 +782,7 @@ async def _course_panel(
     session_page = min(max(session_page, 1), total_session_pages)
     visible_sessions = sessions[(session_page - 1) * PAGE_SIZE : session_page * PAGE_SIZE]
     rows = [
-        [InlineKeyboardButton(text="➕ افزودن جلسه ویدئویی", callback_data=f"vadmin:session:add:{course_id}")],
+        [InlineKeyboardButton(text="➕ بارگذاری گروهی جلسات", callback_data=f"vadmin:session:add:{course_id}")],
         [InlineKeyboardButton(text="✏️ ویرایش عنوان و توضیحات", callback_data=f"vadmin:course:edit:{course_id}")],
     ]
     if course["is_published"]:
@@ -980,6 +1063,7 @@ async def session_add_begin(
     principal: TelegramPrincipal,
     db: AsyncSession,
     state: FSMContext,
+    redis: Redis,
     product_session_factory: async_sessionmaker[AsyncSession] | None = None,
 ) -> None:
     if callback.message is None or not await _allowed(db, principal) or product_session_factory is None:
@@ -995,94 +1079,175 @@ async def session_add_begin(
     if details is None or not details["course"]["is_active"]:
         await callback.answer("دوره فعال پیدا نشد.", show_alert=True)
         return
+
+    token = secrets.token_urlsafe(12)
     await state.clear()
-    await state.update_data(video_upload_course_id=course_id)
-    await state.set_state(VideoUploadWizard.title)
-    await callback.message.answer(
-        "➕ <b>افزودن جلسه</b>\n\nعنوان جلسه را وارد کن:",
-        parse_mode="HTML",
-        reply_markup=_kb([_back(f"vadmin:course:{course_id}"), [InlineKeyboardButton(text="❌ لغو", callback_data="vadmin:cancel")]]),
+    await redis.delete(_video_batch_key(token), _video_batch_items_key(token))
+    await state.update_data(
+        video_upload_course_id=course_id,
+        video_upload_batch_token=token,
     )
-    await callback.answer()
-
-
-@router.message(VideoUploadWizard.title, F.text)
-async def session_title_input(message: Message, state: FSMContext) -> None:
-    title = " ".join((message.text or "").split())
-    if not 2 <= len(title) <= 180:
-        await message.answer("عنوان جلسه باید بین ۲ تا ۱۸۰ نویسه باشد. دوباره وارد کن:")
-        return
-    await state.update_data(video_upload_title=title)
-    await state.set_state(VideoUploadWizard.description)
-    await message.answer(
-        "توضیحات جلسه را وارد کن یا برای ردکردن دکمه زیر را بزن:",
-        reply_markup=_kb([[InlineKeyboardButton(text="رد کردن توضیحات", callback_data="vadmin:session:description:skip")],
-                          [InlineKeyboardButton(text="❌ لغو", callback_data="vadmin:cancel")]]),
-    )
-
-
-async def _ask_video_file(message: Message, state: FSMContext) -> None:
     await state.set_state(VideoUploadWizard.file)
-    await message.answer(
-        "حالا فایل ویدیو را ارسال کن.\n\n"
-        "ویدیو می‌تواند به‌صورت Video یا Document با MIME نوع video/* ارسال شود. "
-        "ربات فایل را دانلود نمی‌کند؛ پیام را مستقیم به کانال مخزن کپی می‌کند.",
-        reply_markup=_kb([[InlineKeyboardButton(text="❌ لغو", callback_data="vadmin:cancel")]]),
+    await callback.message.answer(
+        "📥 <b>بارگذاری گروهی جلسات</b>\n\n"
+        "حالا یک یا چند ویدیو را پشت سر هم بفرست؛ آلبوم تلگرام هم پشتیبانی می‌شود.\n"
+        "هر پیام ویدیویی یک جلسه مستقل خواهد بود.\n\n"
+        "• خط اول کپشن = عنوان جلسه\n"
+        "• خط‌های بعدی کپشن = توضیحات جلسه\n"
+        "• اگر کپشن نداشته باشد، عنوان از نام فایل یا شماره جلسه ساخته می‌شود\n"
+        f"• حداکثر در هر نوبت: <b>{MAX_VIDEO_BATCH_SIZE}</b> ویدیو\n\n"
+        "بعد از ارسال همه فایل‌ها، «پیش‌نمایش و ثبت گروهی» را بزن.",
+        parse_mode="HTML",
+        reply_markup=_kb([
+            [InlineKeyboardButton(text="❌ لغو", callback_data="vadmin:cancel")],
+            _back(f"vadmin:course:{course_id}"),
+        ]),
     )
-
-
-@router.message(VideoUploadWizard.description, F.text)
-async def session_description_input(message: Message, state: FSMContext) -> None:
-    description = (message.text or "").strip()
-    if len(description) > 3000:
-        await message.answer("توضیحات حداکثر ۳۰۰۰ نویسه است. دوباره وارد کن:")
-        return
-    await state.update_data(video_upload_description=description)
-    await _ask_video_file(message, state)
-
-
-@router.callback_query(F.data == "vadmin:session:description:skip")
-async def session_description_skip(callback: CallbackQuery, state: FSMContext) -> None:
-    if callback.message is not None:
-        await state.update_data(video_upload_description="")
-        await _ask_video_file(callback.message, state)
     await callback.answer()
 
 
 @router.message(VideoUploadWizard.file)
-async def session_video_file_input(message: Message, state: FSMContext) -> None:
-    duration = None
-    if message.video is not None:
-        duration = message.video.duration
-    elif message.document is not None and (message.document.mime_type or "").startswith("video/"):
-        duration = None
-    else:
+async def session_video_file_input(
+    message: Message,
+    state: FSMContext,
+    redis: Redis,
+) -> None:
+    data = await state.get_data()
+    token = data.get("video_upload_batch_token")
+    if not token:
+        await state.clear()
+        await message.answer("فرم بارگذاری منقضی شده است. دوباره از داخل دوره شروع کن.")
+        return
+
+    batch_key = _video_batch_key(str(token))
+    try:
+        item = _video_upload_metadata(message)
+    except ValueError as exc:
         await message.answer(
-            "⚠️ پیام ارسالی ویدیو نیست. یک ویدیو یا Document با MIME نوع video/* ارسال کن."
+            f"⚠️ {escape(str(exc))}",
+            reply_markup=_kb([[InlineKeyboardButton(text="❌ لغو", callback_data="vadmin:cancel")]]),
         )
         return
-    token = secrets.token_urlsafe(8)
-    await state.update_data(
-        video_upload_source_chat_id=message.chat.id,
-        video_upload_source_message_id=message.message_id,
-        video_upload_duration=duration,
-        video_upload_confirm_token=token,
+
+    message_key = f"{item['source_chat_id']}:{item['source_message_id']}"
+    count = int(
+        await redis.eval(
+            _VIDEO_BATCH_APPEND,
+            2,
+            batch_key,
+            _video_batch_items_key(str(token)),
+            message_key,
+            json.dumps(item, ensure_ascii=False),
+            MAX_VIDEO_BATCH_SIZE,
+            VIDEO_BATCH_TTL_SECONDS,
+        )
     )
-    await state.set_state(VideoUploadWizard.confirm)
-    data = await state.get_data()
+    if count == -1:
+        await message.answer(
+            f"سقف این نوبت {MAX_VIDEO_BATCH_SIZE} ویدیو است. برای ثبت همین موارد، پیش‌نمایش را باز کن."
+        )
+        return
+    if count == -2:
+        await message.answer("این پیام قبلاً به صف بارگذاری اضافه شده است.")
+        return
+
+    controls = [
+        [InlineKeyboardButton(text=f"👁 پیش‌نمایش و ثبت گروهی ({count})", callback_data="vadmin:session:batch:preview")],
+        [InlineKeyboardButton(text="❌ لغو", callback_data="vadmin:cancel")],
+    ]
+    display_title = item["title"] or f"ویدیوی {count}"
     await message.answer(
-        "👁 <b>پیش‌نمایش ثبت جلسه</b>\n\n"
-        f"دوره: شناسه {data['video_upload_course_id']}\n"
-        f"جلسه: {escape(str(data['video_upload_title']))}\n"
-        f"مدت: {duration or 'نامشخص'} ثانیه\n\n"
-        "پس از تأیید، پیام ویدیو به کانال خصوصی مخزن کپی و شناسه پیام آن در دیتابیس ثبت می‌شود. "
-        "در صورت شکست ذخیره‌سازی، پیام کپی‌شده حذف خواهد شد.",
+        f"✅ {count} از {MAX_VIDEO_BATCH_SIZE} ویدیو دریافت شد: <b>{escape(display_title)}</b>\n"
+        "می‌توانی ویدیوهای بعدی را هم بفرستی.",
         parse_mode="HTML",
+        reply_markup=_kb(controls),
+    )
+
+
+@router.callback_query(F.data == "vadmin:session:batch:preview")
+async def session_batch_preview(
+    callback: CallbackQuery,
+    principal: TelegramPrincipal,
+    db: AsyncSession,
+    state: FSMContext,
+    redis: Redis,
+) -> None:
+    if callback.message is None or not await _allowed(db, principal):
+        await callback.answer("دسترسی غیرمجاز است.", show_alert=True)
+        return
+    if await state.get_state() != VideoUploadWizard.file.state:
+        await callback.answer("فرم بارگذاری فعال نیست یا منقضی شده است.", show_alert=True)
+        return
+    data = await state.get_data()
+    token = str(data.get("video_upload_batch_token") or "")
+    if not token:
+        await callback.answer("شناسه بارگذاری پیدا نشد؛ دوباره شروع کن.", show_alert=True)
+        return
+    raw_items = await redis.lrange(_video_batch_key(token), 0, -1)
+    items = [
+        json.loads(value.decode("utf-8") if isinstance(value, bytes) else value)
+        for value in raw_items
+    ]
+    items.sort(key=lambda item: (int(item["source_chat_id"]), int(item["source_message_id"])))
+    if not items:
+        await callback.answer("هنوز ویدیویی دریافت نشده است.", show_alert=True)
+        return
+    for index, item in enumerate(items, start=1):
+        if not item.get("title"):
+            item["title"] = f"جلسه {index:02d}"
+
+    rows_text = []
+    for index, item in enumerate(items, start=1):
+        duration = item.get("duration_seconds")
+        duration_text = f"{duration} ثانیه" if duration else "نامشخص"
+        title_preview = str(item["title"])
+        if len(title_preview) > 100:
+            title_preview = title_preview[:97] + "..."
+        rows_text.append(
+            f"{index}. <b>{escape(title_preview)}</b> · {duration_text}"
+        )
+    course_id = int(data["video_upload_course_id"])
+    await state.set_state(VideoUploadWizard.confirm)
+    await _show(
+        callback.message,
+        "👁 <b>پیش‌نمایش بارگذاری گروهی</b>\n\n"
+        f"دوره: <code>{course_id}</code>\n"
+        f"تعداد جلسات: <b>{len(items)}</b>\n\n"
+        + "\n".join(rows_text)
+        + "\n\nبا تأیید، همه ویدیوها به کانال مخزن کپی و سپس در یک تراکنش دیتابیس ثبت می‌شوند. "
+        "اگر یکی از مراحل شکست بخورد، پیام‌های کپی‌شده نیز پاک‌سازی خواهند شد.",
+        _kb([
+            [InlineKeyboardButton(text=f"✅ تأیید و ثبت {len(items)} جلسه", callback_data=f"vadmin:session:upload:confirm:{token}")],
+            [InlineKeyboardButton(text="➕ افزودن ویدیوهای بیشتر", callback_data="vadmin:session:batch:continue")],
+            [InlineKeyboardButton(text="❌ لغو", callback_data="vadmin:cancel")],
+        ]),
+        edit=True,
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "vadmin:session:batch:continue")
+async def session_batch_continue(
+    callback: CallbackQuery,
+    principal: TelegramPrincipal,
+    db: AsyncSession,
+    state: FSMContext,
+) -> None:
+    if callback.message is None or not await _allowed(db, principal):
+        await callback.answer("دسترسی غیرمجاز است.", show_alert=True)
+        return
+    if await state.get_state() != VideoUploadWizard.confirm.state:
+        await callback.answer("فرم بارگذاری فعال نیست یا منقضی شده است.", show_alert=True)
+        return
+    await state.set_state(VideoUploadWizard.file)
+    await callback.message.answer(
+        "ویدیوهای بیشتری بفرست. پس از اتمام، پیش‌نمایش و ثبت گروهی را انتخاب کن.",
         reply_markup=_kb([
-            [InlineKeyboardButton(text="✅ تأیید و ارسال به مخزن", callback_data=f"vadmin:session:upload:confirm:{token}")],
+            [InlineKeyboardButton(text="👁 پیش‌نمایش و ثبت گروهی", callback_data="vadmin:session:batch:preview")],
             [InlineKeyboardButton(text="❌ لغو", callback_data="vadmin:cancel")],
         ]),
     )
+    await callback.answer()
 
 
 @router.callback_query(F.data.regexp(r"^vadmin:session:upload:confirm:[A-Za-z0-9_-]+$"))
@@ -1099,75 +1264,116 @@ async def session_upload_confirm(
         return
     data = await state.get_data()
     token = (callback.data or "").rsplit(":", 1)[-1]
-    if await state.get_state() != VideoUploadWizard.confirm.state or token != data.get("video_upload_confirm_token"):
-        await callback.answer("تأیید منقضی شده است.", show_alert=True)
+    if (
+        await state.get_state() != VideoUploadWizard.confirm.state
+        or token != data.get("video_upload_batch_token")
+    ):
+        await callback.answer("تأیید بارگذاری منقضی شده است.", show_alert=True)
         return
     config = await get_video_storage_config(db)
     if config is None:
         await callback.answer("کانال مخزن تنظیم نشده است.", show_alert=True)
         return
 
-    # Consume the confirmation once and guard concurrent callbacks from double-clicks.
+    batch_key = _video_batch_key(token)
+    raw_items = await redis.lrange(batch_key, 0, -1)
+    items = [
+        json.loads(value.decode("utf-8") if isinstance(value, bytes) else value)
+        for value in raw_items
+    ]
+    items.sort(key=lambda item: (int(item["source_chat_id"]), int(item["source_message_id"])))
+    if not items or len(items) > MAX_VIDEO_BATCH_SIZE:
+        await callback.answer("فهرست ویدیوها خالی یا نامعتبر است؛ دوباره بارگذاری کن.", show_alert=True)
+        return
+    for index, item in enumerate(items, start=1):
+        if not item.get("title"):
+            item["title"] = f"جلسه {index:02d}"
+
     lock_key = f"classmatework:video-upload:{principal.user.id}:{token}"
     acquired = await redis.set(lock_key, token, nx=True, ex=300)
     if not acquired:
         await callback.answer("این بارگذاری در حال پردازش است؛ دوباره کلیک نکن.", show_alert=True)
         return
 
-    await state.clear()
-    copied_message_id: int | None = None
+    await callback.answer("پردازش گروهی شروع شد؛ نتیجه در همین گفت‌وگو نمایش داده می‌شود.")
+    copied_message_ids: list[int] = []
+    session_ids: list[int] = []
     try:
         try:
-            copied = await callback.bot.copy_message(
-                chat_id=config.storage_chat_id,
-                from_chat_id=int(data["video_upload_source_chat_id"]),
-                message_id=int(data["video_upload_source_message_id"]),
-            )
-            copied_message_id = copied.message_id
+            for item in items:
+                copied = await callback.bot.copy_message(
+                    chat_id=config.storage_chat_id,
+                    from_chat_id=int(item["source_chat_id"]),
+                    message_id=int(item["source_message_id"]),
+                )
+                copied_message_ids.append(int(copied.message_id))
+
             async with product_session_factory() as product_db:
                 async with product_db.begin():
-                    session_id = await create_video_session(
-                        product_db,
-                        course_id=int(data["video_upload_course_id"]),
-                        title=data["video_upload_title"],
-                        description=data.get("video_upload_description", ""),
-                        storage_chat_id=config.storage_chat_id,
-                        storage_message_id=copied_message_id,
-                        duration_seconds=data.get("video_upload_duration"),
-                    )
+                    for item, copied_message_id in zip(items, copied_message_ids):
+                        session_id = await create_video_session(
+                            product_db,
+                            course_id=int(data["video_upload_course_id"]),
+                            title=str(item["title"]),
+                            description=str(item.get("description") or ""),
+                            storage_chat_id=config.storage_chat_id,
+                            storage_message_id=copied_message_id,
+                            duration_seconds=item.get("duration_seconds"),
+                        )
+                        session_ids.append(int(session_id))
         except TelegramAPIError:
-            logger.exception("Copying teaching video to storage channel failed.")
-            await state.set_data(data)
-            await state.set_state(VideoUploadWizard.confirm)
-            await callback.answer(
-                "ارسال ویدیو به کانال مخزن ناموفق بود؛ مجوز و حجم فایل را بررسی کن.",
-                show_alert=True,
+            logger.exception(
+                "Batch copy to the teaching video storage channel failed.",
+                extra={"course_id": data.get("video_upload_course_id"), "batch_size": len(items)},
+            )
+            await _cleanup_video_batch_copies(callback.bot, config.storage_chat_id, copied_message_ids)
+            await _show(
+                callback.message,
+                "⚠️ کپی گروهی در کانال مخزن شکست خورد. پیام‌های کپی‌شده پاک‌سازی شدند؛ "
+                "فهرست بارگذاری حفظ شده و می‌توانی دوباره تلاش کنی.",
+                _kb([
+                    [InlineKeyboardButton(text="🔄 تلاش دوباره", callback_data=f"vadmin:session:upload:confirm:{token}")],
+                    [InlineKeyboardButton(text="❌ لغو", callback_data="vadmin:cancel")],
+                ]),
+                edit=True,
             )
             return
-        except Exception as exc:
-            logger.exception("Persisting video session metadata failed.")
-            if copied_message_id is not None:
-                try:
-                    await callback.bot.delete_message(config.storage_chat_id, copied_message_id)
-                except TelegramAPIError:
-                    logger.exception("Could not remove orphaned video copy from storage channel.")
-            await state.set_data(data)
-            await state.set_state(VideoUploadWizard.confirm)
-            await callback.answer(str(exc)[:180] or "ثبت جلسه ناموفق بود.", show_alert=True)
+        except Exception:
+            logger.exception(
+                "Batch video metadata transaction failed.",
+                extra={"course_id": data.get("video_upload_course_id"), "batch_size": len(items)},
+            )
+            await _cleanup_video_batch_copies(callback.bot, config.storage_chat_id, copied_message_ids)
+            await _show(
+                callback.message,
+                "⚠️ ثبت گروهی در دیتابیس شکست خورد. تراکنش برگشت داده شد و برای حذف پیام‌های کپی‌شده تلاش شد؛ موارد حذف‌نشده ممکن است در مخزن باقی بمانند. "
+                "فهرست بارگذاری حفظ شده و می‌توانی دوباره تلاش کنی.",
+                _kb([
+                    [InlineKeyboardButton(text="🔄 تلاش دوباره", callback_data=f"vadmin:session:upload:confirm:{token}")],
+                    [InlineKeyboardButton(text="❌ لغو", callback_data="vadmin:cancel")],
+                ]),
+                edit=True,
+            )
             return
     finally:
-        await redis.eval(_UPLOAD_LOCK_RELEASE, 1, lock_key, token)
+        try:
+            await redis.eval(_UPLOAD_LOCK_RELEASE, 1, lock_key, token)
+        except Exception:
+            logger.exception("Could not release the Redis lock for a video batch upload.")
 
     course_id = int(data["video_upload_course_id"])
     await state.clear()
-    await callback.answer("جلسه ثبت شد.")
     try:
-        await callback.message.edit_text(
-            f"✅ جلسه با شناسه {session_id} در دوره ثبت شد و به کانال مخزن کپی شد.",
-            reply_markup=_kb([_back(f"vadmin:course:{course_id}", "بازگشت به دوره")]),
-        )
+        await redis.delete(batch_key, _video_batch_items_key(token))
     except Exception:
-        await callback.message.answer("✅ جلسه ثبت شد و به کانال مخزن کپی شد.")
+        logger.exception("Could not clear the temporary Redis queue for a completed video batch.")
+    await _show(
+        callback.message,
+        f"✅ <b>بارگذاری گروهی تکمیل شد.</b>\n\n"
+        f"{len(session_ids)} جلسه به دوره اضافه شد و همه فایل‌ها در کانال مخزن ذخیره شدند.",
+        _kb([_back(f"vadmin:course:{course_id}", "بازگشت به دوره")]),
+        edit=True,
+    )
     await _course_panel(callback.message, product_session_factory, course_id)
 
 
@@ -1245,7 +1451,12 @@ async def video_wizard_cancel(
     state: FSMContext,
     db: AsyncSession,
     principal: TelegramPrincipal,
+    redis: Redis,
 ) -> None:
+    data = await state.get_data()
+    token = data.get("video_upload_batch_token")
+    if token:
+        await redis.delete(_video_batch_key(str(token)), _video_batch_items_key(str(token)))
     await state.clear()
     await callback.answer("عملیات لغو شد.")
     if callback.message is not None and await _allowed(db, principal):

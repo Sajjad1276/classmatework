@@ -23,9 +23,9 @@ from app.bot.middleware import (
     TelegramIdentityMiddleware,
 )
 from app.bot.product_router import router as product_router
-from app.bot.video_router import router as video_router
 from app.bot.rate_limit import TelegramRateLimitMiddleware
 from app.bot.router import router
+from app.bot.video_router import router as video_router
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.db.runtime import (

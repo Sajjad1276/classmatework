@@ -8,6 +8,7 @@ Create Date: 2026-12-02
 from typing import Sequence, Union
 
 import sqlalchemy as sa
+
 from alembic import op
 
 revision: str = "0014_video_storage_config"
