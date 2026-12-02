@@ -1149,8 +1149,9 @@ async def session_video_file_input(
         [InlineKeyboardButton(text=f"👁 پیش‌نمایش و ثبت گروهی ({count})", callback_data="vadmin:session:batch:preview")],
         [InlineKeyboardButton(text="❌ لغو", callback_data="vadmin:cancel")],
     ]
+    display_title = item["title"] or f"ویدیوی {count}"
     await message.answer(
-        f"✅ ویدیوی {count} از {MAX_VIDEO_BATCH_SIZE} دریافت شد: <b>{escape(item['title'])}</b>\n"
+        f"✅ {count} از {MAX_VIDEO_BATCH_SIZE} ویدیو دریافت شد: <b>{escape(display_title)}</b>\n"
         "می‌توانی ویدیوهای بعدی را هم بفرستی.",
         parse_mode="HTML",
         reply_markup=_kb(controls),
