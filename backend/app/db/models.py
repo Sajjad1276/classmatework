@@ -13,6 +13,7 @@ from sqlalchemy import (
     ForeignKey,
     ForeignKeyConstraint,
     Index,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -595,3 +596,23 @@ def _reject_audit_mutation(_mapper, _connection, _target) -> None:
 
 event.listen(AuditEvent, "before_update", _reject_audit_mutation)
 event.listen(AuditEvent, "before_delete", _reject_audit_mutation)
+
+
+class VideoStorageConfig(Base):
+    """Platform-wide Telegram channel used as the video media repository."""
+
+    __tablename__ = "video_storage_config"
+    __table_args__ = (
+        CheckConstraint("id = 1", name="ck_video_storage_config_singleton"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    storage_chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    channel_title: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    configured_by_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
