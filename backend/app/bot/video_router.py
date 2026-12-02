@@ -119,8 +119,10 @@ def _video_upload_metadata(message: Message) -> dict:
         title = " ".join(fallback_title.split())[:180]
         description = ""
 
-    if len(title) < 2 or len(title) > 180:
+    if caption and (len(title) < 2 or len(title) > 180):
         raise ValueError("عنوان هر ویدیو باید بین ۲ تا ۱۸۰ نویسه باشد؛ عنوان را در کپشن بنویس.")
+    if not caption and len(title) < 2:
+        title = ""
     if len(description) > 3000:
         raise ValueError("توضیحات کپشن حداکثر ۳۰۰۰ نویسه است.")
 
