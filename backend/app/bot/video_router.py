@@ -676,6 +676,7 @@ async def _course_panel(
     product_session_factory: async_sessionmaker[AsyncSession],
     course_id: int,
     *,
+    session_page: int = 1,
     edit: bool = False,
 ) -> None:
     async with product_session_factory() as product_db:
@@ -684,6 +685,9 @@ async def _course_panel(
         await _show(target, "دوره پیدا نشد.", _kb([_back("vadmin:courses:1")]), edit=edit)
         return
     course, classes, sessions = details["course"], details["classes"], details["sessions"]
+    total_session_pages = max(1, (len(sessions) + PAGE_SIZE - 1) // PAGE_SIZE)
+    session_page = min(max(session_page, 1), total_session_pages)
+    visible_sessions = sessions[(session_page - 1) * PAGE_SIZE : session_page * PAGE_SIZE]
     rows = [
         [InlineKeyboardButton(text="➕ افزودن جلسه ویدئویی", callback_data=f"vadmin:session:add:{course_id}")],
         [InlineKeyboardButton(text="✏️ ویرایش عنوان و توضیحات", callback_data=f"vadmin:course:edit:{course_id}")],
@@ -693,12 +697,26 @@ async def _course_panel(
     else:
         rows.append([InlineKeyboardButton(text="🚀 انتشار دوره", callback_data=f"vadmin:course:publish:preview:{course_id}")])
     rows.append([InlineKeyboardButton(text="🗃 آرشیو دوره", callback_data=f"vadmin:course:archive:preview:{course_id}")])
-    for item in sessions[:8]:
+    for item in visible_sessions:
         rows.append([
             InlineKeyboardButton(text=f"⬆️ {item['sequence']}", callback_data=f"vadmin:session:move:{course_id}:{item['id']}:-1"),
             InlineKeyboardButton(text=f"⬇️ {item['sequence']}", callback_data=f"vadmin:session:move:{course_id}:{item['id']}:1"),
             InlineKeyboardButton(text=f"🗑 {item['title'][:15]}", callback_data=f"vadmin:session:archive:preview:{course_id}:{item['id']}"),
         ])
+    if total_session_pages > 1:
+        navigation = []
+        if session_page > 1:
+            navigation.append(InlineKeyboardButton(
+                text="⬅️ جلسات قبلی",
+                callback_data=f"vadmin:course:sessions:{course_id}:{session_page - 1}",
+            ))
+        if session_page < total_session_pages:
+            navigation.append(InlineKeyboardButton(
+                text="جلسات بعدی ➡️",
+                callback_data=f"vadmin:course:sessions:{course_id}:{session_page + 1}",
+            ))
+        if navigation:
+            rows.append(navigation)
     rows.append(_back("vadmin:courses:1", "⬅️ بازگشت به دوره‌ها"))
     lines = [
         f"🎬 <b>{course['title']}</b>",
@@ -713,11 +731,34 @@ async def _course_panel(
     lines.extend(
         f"{'✅' if item['is_published'] and item['is_active'] else '⚪'} "
         f"{item['sequence']:02d}. {item['title']} ({item['duration_seconds'] or '?'} ثانیه)"
-        for item in sessions
+        for item in visible_sessions
     )
-    if not sessions:
+    if sessions:
+        lines.append(f"صفحه جلسات: {session_page} از {total_session_pages}")
+    else:
         lines.append("هنوز جلسه‌ای ثبت نشده است.")
     await _show(target, "\n".join(lines), _kb(rows), edit=edit)
+
+
+@router.callback_query(F.data.regexp(r"^vadmin:course:sessions:[1-9][0-9]*:[1-9][0-9]*$"))
+async def course_sessions_page(
+    callback: CallbackQuery,
+    principal: TelegramPrincipal,
+    db: AsyncSession,
+    product_session_factory: async_sessionmaker[AsyncSession] | None = None,
+) -> None:
+    if callback.message is None or not await _allowed(db, principal) or product_session_factory is None:
+        await callback.answer("دسترسی یا اتصال دیتابیس در دسترس نیست.", show_alert=True)
+        return
+    _, _, _, raw_course, raw_page = (callback.data or "").split(":")
+    await _course_panel(
+        callback.message,
+        product_session_factory,
+        int(raw_course),
+        session_page=int(raw_page),
+        edit=True,
+    )
+    await callback.answer()
 
 
 @router.callback_query(F.data.regexp(r"^vadmin:course:[1-9][0-9]*$"))
