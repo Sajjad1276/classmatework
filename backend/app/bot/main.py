@@ -23,6 +23,7 @@ from app.bot.middleware import (
     TelegramIdentityMiddleware,
 )
 from app.bot.product_router import router as product_router
+from app.bot.video_router import router as video_router
 from app.bot.rate_limit import TelegramRateLimitMiddleware
 from app.bot.router import router
 from app.core.config import get_settings
@@ -263,6 +264,7 @@ async def main() -> None:
             observer.outer_middleware(DatabaseSessionMiddleware(session_factory))
             observer.outer_middleware(TelegramIdentityMiddleware())
 
+        dispatcher.include_router(video_router)
         dispatcher.include_router(product_router)
         dispatcher.include_router(control_router)
         dispatcher.include_router(router)
