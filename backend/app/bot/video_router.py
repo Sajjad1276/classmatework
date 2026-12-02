@@ -1356,11 +1356,17 @@ async def session_upload_confirm(
             )
             return
     finally:
-        await redis.eval(_UPLOAD_LOCK_RELEASE, 1, lock_key, token)
+        try:
+            await redis.eval(_UPLOAD_LOCK_RELEASE, 1, lock_key, token)
+        except Exception:
+            logger.exception("Could not release the Redis lock for a video batch upload.")
 
     course_id = int(data["video_upload_course_id"])
-    await redis.delete(batch_key, _video_batch_items_key(token))
     await state.clear()
+    try:
+        await redis.delete(batch_key, _video_batch_items_key(token))
+    except Exception:
+        logger.exception("Could not clear the temporary Redis queue for a completed video batch.")
     await _show(
         callback.message,
         f"✅ <b>بارگذاری گروهی تکمیل شد.</b>\n\n"
