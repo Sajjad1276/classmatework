@@ -849,7 +849,8 @@ async def course_edit_begin(
         await callback.answer("دوره فعال پیدا نشد.", show_alert=True)
         return
     await state.clear()
-    await state.update_data(video_edit_course_id=course_id)
+    token = secrets.token_urlsafe(8)
+    await state.update_data(video_edit_course_id=course_id, video_edit_token=token)
     await state.set_state(CourseEditWizard.title)
     await callback.message.answer("عنوان جدید دوره را وارد کن:")
     await callback.answer()
@@ -867,35 +868,58 @@ async def course_edit_title(message: Message, state: FSMContext) -> None:
 
 
 @router.message(CourseEditWizard.description, F.text)
-async def course_edit_description(
-    message: Message,
+async def course_edit_description(message: Message, state: FSMContext) -> None:
+    description = "" if (message.text or "").strip() == "-" else (message.text or "").strip()
+    if len(description) > 4000:
+        await message.answer("توضیحات حداکثر ۴۰۰۰ نویسه است. دوباره وارد کن:")
+        return
+    await state.update_data(video_edit_description=description)
+    await state.set_state(CourseEditWizard.confirm)
+    data = await state.get_data()
+    await message.answer(
+        "👁 <b>پیش‌نمایش ویرایش دوره</b>\n\n"
+        f"عنوان جدید: <b>{data['video_edit_title']}</b>\n"
+        f"توضیحات جدید: {description or 'بدون توضیحات'}\n\n"
+        "تغییرات ثبت شود؟",
+        reply_markup=_kb([
+            [InlineKeyboardButton(text="✅ تأیید ویرایش", callback_data=f"vadmin:course:edit:confirm:{data['video_edit_token']}")],
+            [InlineKeyboardButton(text="❌ لغو", callback_data="vadmin:cancel")],
+        ]),
+    )
+
+
+@router.callback_query(F.data.regexp(r"^vadmin:course:edit:confirm:[A-Za-z0-9_-]+$"))
+async def course_edit_confirm(
+    callback: CallbackQuery,
     principal: TelegramPrincipal,
     db: AsyncSession,
     state: FSMContext,
     product_session_factory: async_sessionmaker[AsyncSession] | None = None,
 ) -> None:
-    if not await _allowed(db, principal) or product_session_factory is None:
-        await state.clear()
-        await message.answer("دسترسی یا اتصال دیتابیس در دسترس نیست.")
+    if callback.message is None or not await _allowed(db, principal) or product_session_factory is None:
+        await callback.answer("دسترسی یا اتصال دیتابیس در دسترس نیست.", show_alert=True)
         return
     data = await state.get_data()
-    description = "" if (message.text or "").strip() == "-" else (message.text or "").strip()
+    token = (callback.data or "").rsplit(":", 1)[-1]
+    if await state.get_state() != CourseEditWizard.confirm.state or token != data.get("video_edit_token"):
+        await callback.answer("تأیید ویرایش منقضی شده است.", show_alert=True)
+        return
+    course_id = int(data["video_edit_course_id"])
     try:
         async with product_session_factory() as product_db:
             async with product_db.begin():
                 await rename_video_course(
                     product_db,
-                    course_id=int(data["video_edit_course_id"]),
+                    course_id=course_id,
                     title=data["video_edit_title"],
-                    description=description,
+                    description=data.get("video_edit_description", ""),
                 )
     except Exception as exc:
-        await message.answer(f"⚠️ {exc}")
+        await callback.answer(str(exc)[:180], show_alert=True)
         return
-    course_id = int(data["video_edit_course_id"])
     await state.clear()
-    await message.answer("✅ مشخصات دوره ویرایش شد.")
-    await _course_panel(message, product_session_factory, course_id)
+    await _course_panel(callback.message, product_session_factory, course_id, edit=True)
+    await callback.answer("مشخصات دوره ویرایش شد.")
 
 
 @router.callback_query(F.data.regexp(r"^vadmin:session:add:[1-9][0-9]*$"))
