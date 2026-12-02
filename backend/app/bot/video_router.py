@@ -93,10 +93,10 @@ def _video_batch_items_key(token: str) -> str:
     return f"{_video_batch_key(token)}:message-ids"
 
 
-def _video_upload_metadata(message: Message, sequence: int) -> dict:
+def _video_upload_metadata(message: Message) -> dict:
     """Validate a Telegram video message and derive its lesson title/description."""
     duration = None
-    fallback_title = f"جلسه {sequence:02d}"
+    fallback_title = ""
     if message.video is not None:
         duration = message.video.duration
     elif (
@@ -1112,9 +1112,8 @@ async def session_video_file_input(
         return
 
     batch_key = _video_batch_key(str(token))
-    current_count = int(await redis.llen(batch_key))
     try:
-        item = _video_upload_metadata(message, current_count + 1)
+        item = _video_upload_metadata(message)
     except ValueError as exc:
         await message.answer(
             f"⚠️ {escape(str(exc))}",
@@ -1180,9 +1179,13 @@ async def session_batch_preview(
         json.loads(value.decode("utf-8") if isinstance(value, bytes) else value)
         for value in raw_items
     ]
+    items.sort(key=lambda item: (int(item["source_chat_id"]), int(item["source_message_id"])))
     if not items:
         await callback.answer("هنوز ویدیویی دریافت نشده است.", show_alert=True)
         return
+    for index, item in enumerate(items, start=1):
+        if not item.get("title"):
+            item["title"] = f"جلسه {index:02d}"
 
     rows_text = []
     for index, item in enumerate(items, start=1):
@@ -1266,9 +1269,13 @@ async def session_upload_confirm(
         json.loads(value.decode("utf-8") if isinstance(value, bytes) else value)
         for value in raw_items
     ]
+    items.sort(key=lambda item: (int(item["source_chat_id"]), int(item["source_message_id"])))
     if not items or len(items) > MAX_VIDEO_BATCH_SIZE:
         await callback.answer("فهرست ویدیوها خالی یا نامعتبر است؛ دوباره بارگذاری کن.", show_alert=True)
         return
+    for index, item in enumerate(items, start=1):
+        if not item.get("title"):
+            item["title"] = f"جلسه {index:02d}"
 
     lock_key = f"classmatework:video-upload:{principal.user.id}:{token}"
     acquired = await redis.set(lock_key, token, nx=True, ex=300)
