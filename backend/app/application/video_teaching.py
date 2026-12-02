@@ -112,7 +112,7 @@ async def create_video_course(
                 FROM public.classes AS c
                 JOIN public.academic_years AS ay ON ay.id = c.academic_year_id
                 JOIN public.schools AS s ON s.id = ay.school_id
-                WHERE c.id = ANY(:class_ids)
+                WHERE c.id = ANY(CAST(:class_ids AS integer[]))
                   AND c.is_active IS TRUE
                   AND ay.is_current IS TRUE
                   AND s.is_active IS TRUE
