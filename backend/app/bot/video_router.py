@@ -38,6 +38,7 @@ PAGE_SIZE = 8
 
 class ChannelSetup(StatesGroup):
     waiting = State()
+    confirm = State()
 
 
 class CourseWizard(StatesGroup):
@@ -49,6 +50,7 @@ class CourseWizard(StatesGroup):
 class CourseEditWizard(StatesGroup):
     title = State()
     description = State()
+    confirm = State()
 
 
 class VideoUploadWizard(StatesGroup):
@@ -153,8 +155,10 @@ async def video_teaching_menu(
     message: Message,
     principal: TelegramPrincipal,
     db: AsyncSession,
+    state: FSMContext,
     product_session_factory: async_sessionmaker[AsyncSession] | None = None,
 ) -> None:
+    await state.clear()
     if not await _ready(message, db, principal, product_session_factory):
         return
     await _hide_keyboard(message)
@@ -166,6 +170,7 @@ async def video_home_callback(
     callback: CallbackQuery,
     principal: TelegramPrincipal,
     db: AsyncSession,
+    state: FSMContext,
     product_session_factory: async_sessionmaker[AsyncSession] | None = None,
 ) -> None:
     if callback.message is None or not await _allowed(db, principal):
@@ -174,6 +179,7 @@ async def video_home_callback(
     if product_session_factory is None:
         await callback.answer("اتصال دیتابیس اصلی فعال نیست.", show_alert=True)
         return
+    await state.clear()
     await _home(callback.message, db, edit=True)
     await callback.answer()
 
@@ -238,13 +244,11 @@ async def channel_setup_input(
         if member.status == "administrator" and not getattr(member, "can_post_messages", False):
             raise ValueError("ربات ادمین است اما مجوز ارسال پیام در کانال را ندارد.")
 
-        await save_video_storage_config(
-            db,
-            storage_chat_id=channel.id,
-            channel_title=channel.title or str(channel.id),
-            configured_by_id=principal.user.id,
+        await state.update_data(
+            pending_storage_chat_id=channel.id,
+            pending_storage_title=channel.title or str(channel.id),
         )
-        await db.commit()
+        await state.set_state(ChannelSetup.confirm)
     except (ValueError, TypeError) as exc:
         await message.answer(
             f"⚠️ {exc}\n\nدوباره شناسه یا پیام کانال را بفرست:",
@@ -255,7 +259,7 @@ async def channel_setup_input(
         logger.exception("Telegram channel verification failed.")
         await message.answer(
             "تلگرام نتوانست کانال را بررسی کند. مطمئن شو ربات عضو کانال است و دوباره تلاش کن.",
-            reply_markup=wizard_controls(),
+            reply_markup=wizard_controls(cancel_callback="vadmin:cancel"),
         )
         return
     except Exception:
@@ -264,17 +268,57 @@ async def channel_setup_input(
         await message.answer("ذخیره تنظیم کانال ناموفق بود؛ دوباره تلاش کن.")
         return
 
-    await state.clear()
     await message.answer(
-        "✅ کانال مخزن با موفقیت ثبت شد.\n\n"
+        "👁 <b>پیش‌نمایش اتصال کانال مخزن</b>\n\n"
         f"نام کانال: <b>{channel.title}</b>\n"
         f"شناسه کانال: <code>{channel.id}</code>\n\n"
-        "اکنون برای دریافت ویدیوها توسط دانش‌آموزان، ربات اصلی ClassMate را نیز "
-        "به‌عنوان ادمین کانال اضافه کن.",
+        "با تأیید، این کانال به‌عنوان مخزن اصلی ویدیوها ثبت می‌شود. "
+        "ربات اصلی دانش‌آموزی ClassMate نیز باید در همین کانال ادمین باشد.",
         reply_markup=_kb([
-            [InlineKeyboardButton(text="🎬 بازگشت به ویدیو تدریس", callback_data="vadmin:home")]
+            [InlineKeyboardButton(text="✅ تأیید اتصال کانال", callback_data="vadmin:channel:confirm")],
+            [InlineKeyboardButton(text="❌ لغو", callback_data="vadmin:cancel")],
         ]),
     )
+
+
+@router.callback_query(F.data == "vadmin:channel:confirm")
+async def channel_setup_confirm(
+    callback: CallbackQuery,
+    principal: TelegramPrincipal,
+    db: AsyncSession,
+    state: FSMContext,
+) -> None:
+    if callback.message is None or not await _allowed(db, principal):
+        await callback.answer("دسترسی غیرمجاز است.", show_alert=True)
+        return
+    data = await state.get_data()
+    if await state.get_state() != ChannelSetup.confirm.state or not data.get("pending_storage_chat_id"):
+        await callback.answer("پیش‌نمایش اتصال کانال منقضی شده است.", show_alert=True)
+        return
+    chat_id = int(data["pending_storage_chat_id"])
+    try:
+        channel = await callback.bot.get_chat(chat_id)
+        me = await callback.bot.get_me()
+        member = await callback.bot.get_chat_member(chat_id, me.id)
+        if channel.type != "channel" or member.status not in {"administrator", "creator"}:
+            raise ValueError("وضعیت ادمین ربات در کانال تغییر کرده است.")
+        if member.status == "administrator" and not getattr(member, "can_post_messages", False):
+            raise ValueError("مجوز ارسال پیام ربات در کانال فعال نیست.")
+        await save_video_storage_config(
+            db,
+            storage_chat_id=chat_id,
+            channel_title=str(data["pending_storage_title"]),
+            configured_by_id=principal.user.id,
+        )
+        await db.commit()
+    except Exception as exc:
+        await db.rollback()
+        logger.exception("Could not confirm Telegram video storage channel.")
+        await callback.answer(str(exc)[:180] or "ذخیره کانال ناموفق بود.", show_alert=True)
+        return
+    await state.clear()
+    await _home(callback.message, db, edit=True)
+    await callback.answer("کانال مخزن ثبت شد.")
 
 
 @router.callback_query(F.data == "vadmin:create")
