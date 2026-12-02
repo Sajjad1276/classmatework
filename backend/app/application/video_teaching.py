@@ -308,7 +308,7 @@ async def archive_video_course(db: AsyncSession, *, course_id: int) -> None:
         text(
             """
             UPDATE public.video_courses
-            SET is_active = FALSE, is_published = FALSE, sequence = -id, updated_at = now()
+            SET is_active = FALSE, is_published = FALSE, updated_at = now()
             WHERE id = :course_id AND is_active IS TRUE
             RETURNING id
             """
