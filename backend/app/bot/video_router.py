@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+from html import escape
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
@@ -270,7 +271,7 @@ async def channel_setup_input(
 
     await message.answer(
         "👁 <b>پیش‌نمایش اتصال کانال مخزن</b>\n\n"
-        f"نام کانال: <b>{channel.title}</b>\n"
+        f"نام کانال: <b>{escape(channel.title or '')}</b>\n"
         f"شناسه کانال: <code>{channel.id}</code>\n\n"
         "با تأیید، این کانال به‌عنوان مخزن اصلی ویدیوها ثبت می‌شود. "
         "ربات اصلی دانش‌آموزی ClassMate نیز باید در همین کانال ادمین باشد.",
@@ -569,8 +570,8 @@ async def course_classes_done(
     await state.set_state(CourseWizard.confirm)
     body = (
         "👁 <b>پیش‌نمایش ایجاد دوره</b>\n\n"
-        f"عنوان: <b>{data.get('course_title')}</b>\n"
-        f"توضیحات: {data.get('course_description') or 'بدون توضیحات'}\n"
+        f"عنوان: <b>{escape(str(data.get('course_title') or ''))}</b>\n"
+        f"توضیحات: {escape(str(data.get('course_description') or 'بدون توضیحات'))}\n"
         f"تعداد کلاس‌های انتخاب‌شده: <b>{len(selected)}</b>\n\n"
         "دوره با وضعیت پیش‌نویس ساخته می‌شود و تا زمان انتشار برای دانش‌آموزان نمایش داده نمی‌شود."
     )
@@ -651,7 +652,7 @@ async def _courses_panel(
     ])
     body = (
         f"📚 <b>دوره‌های ویدیو تدریس</b>\nصفحه {page}\n\n"
-        + ("\n".join(f"• {c['title']} — {c['class_count']} کلاس، {c['session_count']} جلسه" for c in courses)
+        + ("\n".join(f"• {escape(str(c['title']))} — {c['class_count']} کلاس، {c['session_count']} جلسه" for c in courses)
            if courses else "هنوز دوره‌ای ایجاد نشده است.")
     )
     await _show(target, body, _kb(rows), edit=edit)
@@ -721,18 +722,18 @@ async def _course_panel(
             rows.append(navigation)
     rows.append(_back("vadmin:courses:1", "⬅️ بازگشت به دوره‌ها"))
     lines = [
-        f"🎬 <b>{course['title']}</b>",
+        f"🎬 <b>{escape(str(course['title']))}</b>",
         f"وضعیت: {'منتشرشده' if course['is_published'] else 'پیش‌نویس'}",
-        f"پایه: {course['grade'] or 'مشخص نشده'}",
-        f"توضیحات: {course['description'] or 'بدون توضیحات'}",
+        f"پایه: {escape(str(course['grade'] or 'مشخص نشده'))}",
+        f"توضیحات: {escape(str(course['description'] or 'بدون توضیحات'))}",
         "",
         "<b>کلاس‌های مجاز:</b>",
     ]
-    lines.extend(f"• {item['school_name']} — {item['grade']} {item['name']}" for item in classes)
+    lines.extend(f"• {escape(str(item['school_name']))} — {escape(str(item['grade']))} {escape(str(item['name']))}" for item in classes)
     lines.extend(["", f"<b>جلسات ({len(sessions)}):</b>"])
     lines.extend(
         f"{'✅' if item['is_published'] and item['is_active'] else '⚪'} "
-        f"{item['sequence']:02d}. {item['title']} ({item['duration_seconds'] or '?'} ثانیه)"
+        f"{item['sequence']:02d}. {escape(str(item['title']))} ({item['duration_seconds'] or '?'} ثانیه)"
         for item in visible_sessions
     )
     if sessions:
@@ -921,8 +922,8 @@ async def course_edit_description(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
     await message.answer(
         "👁 <b>پیش‌نمایش ویرایش دوره</b>\n\n"
-        f"عنوان جدید: <b>{data['video_edit_title']}</b>\n"
-        f"توضیحات جدید: {description or 'بدون توضیحات'}\n\n"
+        f"عنوان جدید: <b>{escape(str(data['video_edit_title']))}</b>\n"
+        f"توضیحات جدید: {escape(description or 'بدون توضیحات')}\n\n"
         "تغییرات ثبت شود؟",
         parse_mode="HTML",
         reply_markup=_kb([
@@ -992,6 +993,7 @@ async def session_add_begin(
     await state.set_state(VideoUploadWizard.title)
     await callback.message.answer(
         "➕ <b>افزودن جلسه</b>\n\nعنوان جلسه را وارد کن:",
+        parse_mode="HTML",
         reply_markup=_kb([_back(f"vadmin:course:{course_id}"), [InlineKeyboardButton(text="❌ لغو", callback_data="vadmin:cancel")]]),
     )
     await callback.answer()
@@ -1064,7 +1066,7 @@ async def session_video_file_input(message: Message, state: FSMContext) -> None:
     await message.answer(
         "👁 <b>پیش‌نمایش ثبت جلسه</b>\n\n"
         f"دوره: شناسه {data['video_upload_course_id']}\n"
-        f"جلسه: {data['video_upload_title']}\n"
+        f"جلسه: {escape(str(data['video_upload_title']))}\n"
         f"مدت: {duration or 'نامشخص'} ثانیه\n\n"
         "پس از تأیید، پیام ویدیو به کانال خصوصی مخزن کپی و شناسه پیام آن در دیتابیس ثبت می‌شود. "
         "در صورت شکست ذخیره‌سازی، پیام کپی‌شده حذف خواهد شد.",
