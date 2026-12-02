@@ -13,11 +13,9 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
+    InlineKeyboardMarkup as TelegramInlineKeyboardMarkup,
     Message,
     ReplyKeyboardRemove,
-)
-from aiogram.types import (
-    InlineKeyboardMarkup as TelegramInlineKeyboardMarkup,
 )
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -39,27 +37,30 @@ from app.application.product_management import (
     get_product_school,
     issue_missing_product_class_join_codes,
     issue_product_class_join_code,
-    sync_product_class_join_code_token,
     list_class_subjects,
     list_class_timetable,
     list_product_class_announcements,
     list_product_class_members,
-    list_product_started_users,
     list_product_class_records,
     list_product_class_shortcut_candidates,
     list_product_classes,
     list_product_schools,
+    list_product_started_users,
     review_product_class_record,
     set_product_announcement_active,
     set_product_class_active,
     set_product_class_member_active,
     set_product_class_member_role,
     set_product_school_active,
+    sync_product_class_join_code_token,
     update_product_class,
     update_product_school,
 )
-from app.bot.ux import add_wizard_cancel, ensure_back_button
-from app.bot.ux import wizard_controls as shared_wizard_controls
+from app.bot.ux import (
+    add_wizard_cancel,
+    ensure_back_button,
+    wizard_controls as shared_wizard_controls,
+)
 from app.core.config import get_settings
 from app.modules.access.policy import has_permission
 from app.modules.audit.service import record_event
