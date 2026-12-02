@@ -10,6 +10,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, ReplyKeyboardRemove
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from redis.asyncio import Redis
 
 from app.application.video_teaching import (
     archive_video_course,
@@ -32,6 +33,13 @@ from app.modules.identity.principal import TelegramPrincipal
 
 logger = logging.getLogger(__name__)
 router = Router(name="video-teaching-admin")
+
+_UPLOAD_LOCK_RELEASE = """
+if redis.call('get', KEYS[1]) == ARGV[1] then
+    return redis.call('del', KEYS[1])
+end
+return 0
+"""
 
 VIDEO_BUTTON = "🎬 ویدیو تدریس"
 PAGE_SIZE = 8
@@ -1084,6 +1092,7 @@ async def session_upload_confirm(
     principal: TelegramPrincipal,
     db: AsyncSession,
     state: FSMContext,
+    redis: Redis,
     product_session_factory: async_sessionmaker[AsyncSession] | None = None,
 ) -> None:
     if callback.message is None or not await _allowed(db, principal) or product_session_factory is None:
@@ -1099,38 +1108,56 @@ async def session_upload_confirm(
         await callback.answer("کانال مخزن تنظیم نشده است.", show_alert=True)
         return
 
+    # Consume the confirmation once and guard concurrent callbacks from double-clicks.
+    lock_key = f"classmatework:video-upload:{principal.user.id}:{token}"
+    acquired = await redis.set(lock_key, token, nx=True, ex=300)
+    if not acquired:
+        await callback.answer("این بارگذاری در حال پردازش است؛ دوباره کلیک نکن.", show_alert=True)
+        return
+
+    await state.clear()
     copied_message_id: int | None = None
     try:
-        copied = await callback.bot.copy_message(
-            chat_id=config.storage_chat_id,
-            from_chat_id=int(data["video_upload_source_chat_id"]),
-            message_id=int(data["video_upload_source_message_id"]),
-        )
-        copied_message_id = copied.message_id
-        async with product_session_factory() as product_db:
-            async with product_db.begin():
-                session_id = await create_video_session(
-                    product_db,
-                    course_id=int(data["video_upload_course_id"]),
-                    title=data["video_upload_title"],
-                    description=data.get("video_upload_description", ""),
-                    storage_chat_id=config.storage_chat_id,
-                    storage_message_id=copied_message_id,
-                    duration_seconds=data.get("video_upload_duration"),
-                )
-    except TelegramAPIError:
-        logger.exception("Copying teaching video to storage channel failed.")
-        await callback.answer("ارسال ویدیو به کانال مخزن ناموفق بود؛ مجوز و حجم فایل را بررسی کن.", show_alert=True)
-        return
-    except Exception as exc:
-        logger.exception("Persisting video session metadata failed.")
-        if copied_message_id is not None:
-            try:
-                await callback.bot.delete_message(config.storage_chat_id, copied_message_id)
-            except TelegramAPIError:
-                logger.exception("Could not remove orphaned video copy from storage channel.")
-        await callback.answer(str(exc)[:180] or "ثبت جلسه ناموفق بود.", show_alert=True)
-        return
+        try:
+            copied = await callback.bot.copy_message(
+                chat_id=config.storage_chat_id,
+                from_chat_id=int(data["video_upload_source_chat_id"]),
+                message_id=int(data["video_upload_source_message_id"]),
+            )
+            copied_message_id = copied.message_id
+            async with product_session_factory() as product_db:
+                async with product_db.begin():
+                    session_id = await create_video_session(
+                        product_db,
+                        course_id=int(data["video_upload_course_id"]),
+                        title=data["video_upload_title"],
+                        description=data.get("video_upload_description", ""),
+                        storage_chat_id=config.storage_chat_id,
+                        storage_message_id=copied_message_id,
+                        duration_seconds=data.get("video_upload_duration"),
+                    )
+        except TelegramAPIError:
+            logger.exception("Copying teaching video to storage channel failed.")
+            await state.set_data(data)
+            await state.set_state(VideoUploadWizard.confirm)
+            await callback.answer(
+                "ارسال ویدیو به کانال مخزن ناموفق بود؛ مجوز و حجم فایل را بررسی کن.",
+                show_alert=True,
+            )
+            return
+        except Exception as exc:
+            logger.exception("Persisting video session metadata failed.")
+            if copied_message_id is not None:
+                try:
+                    await callback.bot.delete_message(config.storage_chat_id, copied_message_id)
+                except TelegramAPIError:
+                    logger.exception("Could not remove orphaned video copy from storage channel.")
+            await state.set_data(data)
+            await state.set_state(VideoUploadWizard.confirm)
+            await callback.answer(str(exc)[:180] or "ثبت جلسه ناموفق بود.", show_alert=True)
+            return
+    finally:
+        await redis.eval(_UPLOAD_LOCK_RELEASE, 1, lock_key, token)
 
     course_id = int(data["video_upload_course_id"])
     await state.clear()
