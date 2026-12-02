@@ -274,6 +274,7 @@ async def channel_setup_input(
         f"شناسه کانال: <code>{channel.id}</code>\n\n"
         "با تأیید، این کانال به‌عنوان مخزن اصلی ویدیوها ثبت می‌شود. "
         "ربات اصلی دانش‌آموزی ClassMate نیز باید در همین کانال ادمین باشد.",
+        parse_mode="HTML",
         reply_markup=_kb([
             [InlineKeyboardButton(text="✅ تأیید اتصال کانال", callback_data="vadmin:channel:confirm")],
             [InlineKeyboardButton(text="❌ لغو", callback_data="vadmin:cancel")],
@@ -923,6 +924,7 @@ async def course_edit_description(message: Message, state: FSMContext) -> None:
         f"عنوان جدید: <b>{data['video_edit_title']}</b>\n"
         f"توضیحات جدید: {description or 'بدون توضیحات'}\n\n"
         "تغییرات ثبت شود؟",
+        parse_mode="HTML",
         reply_markup=_kb([
             [InlineKeyboardButton(text="✅ تأیید ویرایش", callback_data=f"vadmin:course:edit:confirm:{data['video_edit_token']}")],
             [InlineKeyboardButton(text="❌ لغو", callback_data="vadmin:cancel")],
@@ -1066,6 +1068,7 @@ async def session_video_file_input(message: Message, state: FSMContext) -> None:
         f"مدت: {duration or 'نامشخص'} ثانیه\n\n"
         "پس از تأیید، پیام ویدیو به کانال خصوصی مخزن کپی و شناسه پیام آن در دیتابیس ثبت می‌شود. "
         "در صورت شکست ذخیره‌سازی، پیام کپی‌شده حذف خواهد شد.",
+        parse_mode="HTML",
         reply_markup=_kb([
             [InlineKeyboardButton(text="✅ تأیید و ارسال به مخزن", callback_data=f"vadmin:session:upload:confirm:{token}")],
             [InlineKeyboardButton(text="❌ لغو", callback_data="vadmin:cancel")],
