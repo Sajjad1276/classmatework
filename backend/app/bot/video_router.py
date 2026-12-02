@@ -96,11 +96,11 @@ async def _show(
 ) -> None:
     if edit:
         try:
-            await target.edit_text(body, reply_markup=markup)
+            await target.edit_text(body, reply_markup=markup, parse_mode="HTML")
             return
         except Exception:
             logger.debug("Could not edit video admin panel.", exc_info=True)
-    await target.answer(body, reply_markup=markup)
+    await target.answer(body, reply_markup=markup, parse_mode="HTML")
 
 
 async def _ready(
