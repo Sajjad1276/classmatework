@@ -505,7 +505,7 @@ async def course_classes_page(
     if await state.get_state() != CourseWizard.confirm.state:
         await callback.answer("فرم منقضی شده است.", show_alert=True)
         return
-    _, _, _, _, school_id, page = (callback.data or "").split(":")
+    _, _, _, school_id, page = (callback.data or "").split(":")
     data = await state.get_data()
     async with product_session_factory() as product_db:
         await _show_class_picker(
@@ -529,7 +529,7 @@ async def course_class_toggle(
     if await state.get_state() != CourseWizard.confirm.state:
         await callback.answer("فرم منقضی شده است.", show_alert=True)
         return
-    _, _, _, _, raw_id, raw_page = (callback.data or "").split(":")
+    _, _, _, raw_id, raw_page = (callback.data or "").split(":")
     class_id, page = int(raw_id), int(raw_page)
     data = await state.get_data()
     selected = [int(x) for x in data.get("selected_class_ids", [])]
