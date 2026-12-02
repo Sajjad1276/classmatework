@@ -782,7 +782,7 @@ async def _course_panel(
     session_page = min(max(session_page, 1), total_session_pages)
     visible_sessions = sessions[(session_page - 1) * PAGE_SIZE : session_page * PAGE_SIZE]
     rows = [
-        [InlineKeyboardButton(text="➕ افزودن جلسه ویدئویی", callback_data=f"vadmin:session:add:{course_id}")],
+        [InlineKeyboardButton(text="➕ بارگذاری گروهی جلسات", callback_data=f"vadmin:session:add:{course_id}")],
         [InlineKeyboardButton(text="✏️ ویرایش عنوان و توضیحات", callback_data=f"vadmin:course:edit:{course_id}")],
     ]
     if course["is_published"]:
