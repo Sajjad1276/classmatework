@@ -2,13 +2,12 @@ from __future__ import annotations
 
 import logging
 import secrets
-from typing import Any
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, ReplyKeyboardRemove
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.application.video_teaching import (
@@ -80,7 +79,7 @@ async def _allowed(db: AsyncSession, principal: TelegramPrincipal) -> bool:
 
 async def _hide_keyboard(message: Message) -> None:
     try:
-        carrier = await message.answer("·", reply_markup={"remove_keyboard": True})
+        carrier = await message.answer("·", reply_markup=ReplyKeyboardRemove())
         await carrier.delete()
     except Exception:
         logger.debug("Could not remove admin root keyboard.", exc_info=True)
@@ -201,7 +200,7 @@ async def channel_setup_begin(
         "این تنظیم فقط شناسه کانال را ذخیره می‌کند؛ هیچ فایل ویدیویی در دیتابیس قرار نمی‌گیرد.",
         _kb([
             [InlineKeyboardButton(text="❌ لغو", callback_data="vadmin:cancel")],
-            _back("vadmin:home"),
+            _back("vadmin:cancel"),
         ]),
         edit=True,
     )
@@ -249,7 +248,7 @@ async def channel_setup_input(
     except (ValueError, TypeError) as exc:
         await message.answer(
             f"⚠️ {exc}\n\nدوباره شناسه یا پیام کانال را بفرست:",
-            reply_markup=wizard_controls(),
+            reply_markup=wizard_controls(cancel_callback="vadmin:cancel"),
         )
         return
     except TelegramAPIError:
