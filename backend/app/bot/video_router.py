@@ -684,7 +684,8 @@ async def _course_panel(
     if details is None:
         await _show(target, "دوره پیدا نشد.", _kb([_back("vadmin:courses:1")]), edit=edit)
         return
-    course, classes, sessions = details["course"], details["classes"], details["sessions"]
+    course, classes = details["course"], details["classes"]
+    sessions = [item for item in details["sessions"] if item["is_active"]]
     total_session_pages = max(1, (len(sessions) + PAGE_SIZE - 1) // PAGE_SIZE)
     session_page = min(max(session_page, 1), total_session_pages)
     visible_sessions = sessions[(session_page - 1) * PAGE_SIZE : session_page * PAGE_SIZE]
